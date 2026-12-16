@@ -1,5 +1,9 @@
-import { isResourceLocatorValue } from 'n8n-workflow';
-import type { INodeProperties, NodeParameterValueType } from 'n8n-workflow';
+import { isResourceLocatorValue, BINARY_MODE_COMBINED } from 'n8n-workflow';
+import type {
+	INodeProperties,
+	NodeParameterValueType,
+	WorkflowSettingsBinaryMode,
+} from 'n8n-workflow';
 import { isExpression } from './expressions';
 
 const validJsIdNameRegex = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
@@ -23,19 +27,22 @@ export function generatePath(root: string, path: Array<string | number>): string
 }
 
 export function escapeMappingString(str: string): string {
-	return str.replace(/\'/g, "\\'");
+	// Escape backslashes first, so the ones added for quotes are not escaped again
+	return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
 export function getMappedExpression({
 	nodeName,
 	distanceFromActive,
 	path,
+	binaryMode,
 }: {
 	nodeName: string;
 	distanceFromActive: number;
 	path: Array<string | number> | string;
+	binaryMode?: WorkflowSettingsBinaryMode;
 }) {
-	const root = getNodeParentExpression({ nodeName, distanceFromActive });
+	const root = getNodeParentExpression({ nodeName, distanceFromActive, binaryMode });
 
 	if (typeof path === 'string') {
 		return `{{ ${root}${path} }}`;
@@ -47,13 +54,18 @@ export function getMappedExpression({
 export function getNodeParentExpression({
 	nodeName,
 	distanceFromActive,
+	binaryMode,
 }: {
 	nodeName: string;
 	distanceFromActive: number;
+	binaryMode?: WorkflowSettingsBinaryMode;
 }) {
+	const path = binaryMode === BINARY_MODE_COMBINED ? ['item'] : ['item', 'json'];
+	const immidiateParent = binaryMode === BINARY_MODE_COMBINED ? '$item' : '$json';
+
 	return distanceFromActive === 1
-		? '$json'
-		: generatePath(`$('${escapeMappingString(nodeName)}')`, ['item', 'json']);
+		? immidiateParent
+		: generatePath(`$('${escapeMappingString(nodeName)}')`, path);
 }
 
 const unquote = (str: string) => {
@@ -61,8 +73,9 @@ const unquote = (str: string) => {
 		return str.slice(1, -1).replace(/\\"/g, '"');
 	}
 
+	// Only single-quoted keys come from escapeMappingString, so only they have escaped backslashes
 	if (str.startsWith("'") && str.endsWith("'")) {
-		return str.slice(1, -1).replace(/\\'/g, "'");
+		return str.slice(1, -1).replace(/\\(['\\])/g, '$1');
 	}
 
 	return str;
@@ -73,7 +86,10 @@ export function propertyNameFromExpression(expression: string, forceBracketAcces
 		.replace(/^{{\s*|\s*}}$/g, '')
 		.replace(/^(\$\(.*\)\.item\.json|\$json|\$node\[.*\]\.json)\.?(.*)/, '$2');
 
-	const isSingleBracketAccess = propPath.startsWith('[') && !propPath.slice(1).includes('[');
+	// Only a path that is one bracket segment, such as "['a b']", can be unwrapped.
+	// "['a b'].c" is nested and must stay as it is.
+	const isSingleBracketAccess =
+		propPath.startsWith('[') && propPath.endsWith(']') && !propPath.slice(1).includes('[');
 	if (isSingleBracketAccess && !forceBracketAccess) {
 		// "['Key with spaces']" -> "Key with spaces"
 		return unquote(propPath.slice(1, -1));

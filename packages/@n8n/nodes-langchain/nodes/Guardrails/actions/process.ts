@@ -2,21 +2,25 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { IExecuteFunctions } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 
+import {
+	createCustomRegexCheckFn,
+	createJailbreakCheckFn,
+	createKeywordsCheckFn,
+	createNSFWCheckFn,
+	createPiiCheckFn,
+	createSecretKeysCheckFn,
+	createTopicalAlignmentCheckFn,
+	createUrlsCheckFn,
+	JAILBREAK_PROMPT,
+	NSFW_SYSTEM_PROMPT,
+	TOPICAL_ALIGNMENT_SYSTEM_PROMPT,
+} from '@n8n/ai-utilities/guardrails';
+
 import { runStageGuardrails } from '../helpers/base';
 import { splitByComma } from '../helpers/common';
 import { mapGuardrailErrorsToMessage, mapGuardrailResultToUserResult } from '../helpers/mappers';
-import { createLLMCheckFn } from '../helpers/model';
+import { createLangChainGuardrailRunner, createLLMCheckFn } from '../helpers/model';
 import { applyPreflightModifications } from '../helpers/preflight';
-import { createJailbreakCheckFn, JAILBREAK_PROMPT } from './checks/jailbreak';
-import { createKeywordsCheckFn } from './checks/keywords';
-import { createNSFWCheckFn, NSFW_SYSTEM_PROMPT } from './checks/nsfw';
-import { createCustomRegexCheckFn, createPiiCheckFn } from './checks/pii';
-import { createSecretKeysCheckFn } from './checks/secretKeys';
-import {
-	createTopicalAlignmentCheckFn,
-	TOPICAL_ALIGNMENT_SYSTEM_PROMPT,
-} from './checks/topicalAlignment';
-import { createUrlsCheckFn } from './checks/urls';
 import type {
 	GroupedGuardrailResults,
 	GuardrailsOptions,
@@ -80,6 +84,13 @@ export async function process(
 		input: [],
 	};
 
+	const checkModelAvailable = (model: BaseChatModel | null): model is BaseChatModel => {
+		if (!model) {
+			throw new NodeOperationError(this.getNode(), 'Chat Model is required');
+		}
+		return true;
+	};
+
 	if (guardrails.pii?.value) {
 		const { entities } = guardrails.pii.value;
 		stageGuardrails.preflight.push({
@@ -121,10 +132,6 @@ export async function process(
 	}
 
 	if (operation === 'classify') {
-		if (!model) {
-			throw new NodeOperationError(this.getNode(), 'Chat Model is required for classify operation');
-		}
-
 		if (guardrails.keywords) {
 			stageGuardrails.input.push({
 				name: 'keywords',
@@ -132,12 +139,12 @@ export async function process(
 			});
 		}
 
-		if (guardrails.jailbreak?.value) {
+		if (guardrails.jailbreak?.value && checkModelAvailable(model)) {
 			const { prompt, threshold } = guardrails.jailbreak.value;
 			stageGuardrails.input.push({
 				name: 'jailbreak',
 				check: createJailbreakCheckFn({
-					model,
+					run: createLangChainGuardrailRunner(model),
 					prompt: prompt?.trim() || JAILBREAK_PROMPT,
 					threshold,
 					systemMessage,
@@ -145,12 +152,12 @@ export async function process(
 			});
 		}
 
-		if (guardrails.nsfw?.value) {
+		if (guardrails.nsfw?.value && checkModelAvailable(model)) {
 			const { prompt, threshold } = guardrails.nsfw.value;
 			stageGuardrails.input.push({
 				name: 'nsfw',
 				check: createNSFWCheckFn({
-					model,
+					run: createLangChainGuardrailRunner(model),
 					prompt: prompt?.trim() || NSFW_SYSTEM_PROMPT,
 					threshold,
 					systemMessage,
@@ -158,12 +165,12 @@ export async function process(
 			});
 		}
 
-		if (guardrails.topicalAlignment?.value) {
+		if (guardrails.topicalAlignment?.value && checkModelAvailable(model)) {
 			const { prompt, threshold } = guardrails.topicalAlignment.value;
 			stageGuardrails.input.push({
 				name: 'topicalAlignment',
 				check: createTopicalAlignmentCheckFn({
-					model,
+					run: createLangChainGuardrailRunner(model),
 					prompt: prompt?.trim() || TOPICAL_ALIGNMENT_SYSTEM_PROMPT,
 					systemMessage,
 					threshold,
@@ -171,7 +178,7 @@ export async function process(
 			});
 		}
 
-		if (guardrails.custom?.guardrail) {
+		if (guardrails.custom?.guardrail && checkModelAvailable(model)) {
 			for (const customGuardrail of guardrails.custom.guardrail) {
 				const { prompt, threshold, name } = customGuardrail;
 				stageGuardrails.input.push({

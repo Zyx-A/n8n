@@ -1,19 +1,34 @@
 import { waitFor } from '@testing-library/vue';
+import { defineComponent, h, ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import WorkflowCanvas from './WorkflowCanvas.vue';
 import { createEventBus } from '@n8n/utils/event-bus';
-import type { Workflow } from 'n8n-workflow';
 import { createComponentRenderer } from '@/__tests__/render';
 import { STICKY_NODE_TYPE } from '@/app/constants';
-import { CanvasNodeRenderType } from '../canvas.types';
 import {
-	createTestNode,
-	createTestWorkflow,
-	createTestWorkflowObject,
-	defaultNodeDescriptions,
-} from '@/__tests__/mocks';
+	CANVAS_NODE_GROUP_ID_PREFIX,
+	CanvasNodeRenderType,
+	type CanvasEventBusEvents,
+} from '../canvas.types';
+import { createTestNode, createTestWorkflow, defaultNodeDescriptions } from '@/__tests__/mocks';
 import { useNodeTypesStore } from '@/app/stores/nodeTypes.store';
+import { useWorkflowsStore } from '@/app/stores/workflows.store';
+import {
+	useWorkflowDocumentStore,
+	createWorkflowDocumentId,
+} from '@/app/stores/workflowDocument.store';
+import type { IWorkflowDb } from '@/Interface';
 import * as vueuse from '@vueuse/core';
+
+// Instantiates a store that derives the workflow id from the route. These tests run
+// without a router, so resolve the id directly.
+vi.mock('@/app/composables/useWorkflowId', async () => {
+	const { computed } = await import('vue');
+	return {
+		useWorkflowId: () => computed(() => ''),
+		useRouteWorkflowId: () => computed(() => ''),
+	};
+});
 
 vi.mock('@vueuse/core', async () => {
 	const actual = await vi.importActual('@vueuse/core');
@@ -23,16 +38,15 @@ vi.mock('@vueuse/core', async () => {
 	};
 });
 
+function setupWorkflow(workflow: IWorkflowDb) {
+	useWorkflowsStore().workflowId = workflow.id;
+	const workflowDocumentStore = useWorkflowDocumentStore(createWorkflowDocumentId(workflow.id));
+	workflowDocumentStore.hydrate(workflow);
+}
+
 const renderComponent = createComponentRenderer(WorkflowCanvas, {
 	props: {
 		id: 'canvas',
-		workflow: createTestWorkflow({
-			id: '1',
-			name: 'Test Workflow',
-			nodes: [],
-			connections: {},
-		}),
-		workflowObject: {} as Workflow,
 		eventBus: createEventBus(),
 	},
 });
@@ -43,6 +57,15 @@ beforeEach(() => {
 
 	const nodeTypesStore = useNodeTypesStore();
 	nodeTypesStore.setNodeTypes(defaultNodeDescriptions);
+
+	setupWorkflow(
+		createTestWorkflow({
+			id: '1',
+			name: 'Test Workflow',
+			nodes: [],
+			connections: {},
+		}),
+	);
 });
 
 afterEach(() => {
@@ -50,6 +73,36 @@ afterEach(() => {
 });
 
 describe('WorkflowCanvas', () => {
+	describe('ensureNodesAreVisible', () => {
+		async function renderWithExposedCanvas() {
+			const eventBus = createEventBus<CanvasEventBusEvents>();
+			const emit = vi.spyOn(eventBus, 'emit');
+			const canvas = ref<InstanceType<typeof WorkflowCanvas>>();
+			const Host = defineComponent({
+				setup: () => () => h(WorkflowCanvas, { ref: canvas, id: 'canvas', eventBus }),
+			});
+			const { container } = createComponentRenderer(Host)();
+			await waitFor(() => expect(container.querySelector('.vue-flow__pane')).toBeInTheDocument());
+			return { canvas, emit };
+		}
+
+		it('asks the canvas to select and pan to nodes that are not mounted yet', async () => {
+			const { canvas, emit } = await renderWithExposedCanvas();
+
+			canvas.value?.ensureNodesAreVisible(['new']);
+
+			expect(emit).toHaveBeenCalledWith('nodes:select', { ids: ['new'], panIntoView: true });
+		});
+
+		it('keeps the selection when there are no nodes to show', async () => {
+			const { canvas, emit } = await renderWithExposedCanvas();
+
+			canvas.value?.ensureNodesAreVisible([]);
+
+			expect(emit).not.toHaveBeenCalledWith('nodes:select', expect.anything());
+		});
+	});
+
 	it('should initialize with default props', () => {
 		const { getByTestId } = renderComponent();
 
@@ -64,12 +117,9 @@ describe('WorkflowCanvas', () => {
 			],
 			connections: { 'Node 1': { main: [[{ node: 'Node 2', type: 'main', index: 0 }]] } },
 		});
-		const { container } = renderComponent({
-			props: {
-				workflow,
-				workflowObject: createTestWorkflowObject(workflow),
-			},
-		});
+		setupWorkflow(workflow);
+
+		const { container } = renderComponent();
 
 		await waitFor(() => expect(container.querySelectorAll('.vue-flow__node')).toHaveLength(2));
 
@@ -78,6 +128,56 @@ describe('WorkflowCanvas', () => {
 		expect(
 			container.querySelector('[data-id="[1/outputs/main/0][2/inputs/main/0]"]'),
 		).toBeInTheDocument();
+	});
+
+	it('should render workflow node groups from the workflow document store collapsed by default', async () => {
+		const workflow = createTestWorkflow({
+			nodes: [createTestNode({ id: '1', name: 'Node 1' })],
+			connections: {},
+			nodeGroups: [{ id: 'g1', name: 'Group 1', nodeIds: ['1'] }],
+		});
+		setupWorkflow(workflow);
+
+		const { container } = renderComponent();
+
+		await waitFor(() => expect(container.querySelectorAll('.vue-flow__node')).toHaveLength(1));
+
+		expect(
+			container.querySelector(`[data-id="${CANVAS_NODE_GROUP_ID_PREFIX}g1"]`),
+		).toBeInTheDocument();
+		expect(container.querySelector('[data-id="1"]')).not.toBeInTheDocument();
+	});
+
+	it('expands every group when groupExpansionMode is "all"', async () => {
+		const workflow = createTestWorkflow({
+			nodes: [createTestNode({ id: '1', name: 'Node 1' })],
+			connections: {},
+			nodeGroups: [{ id: 'g1', name: 'Group 1', nodeIds: ['1'] }],
+		});
+		setupWorkflow(workflow);
+
+		const { container } = renderComponent({ props: { groupExpansionMode: 'all' } });
+
+		// An expanded group renders its member node; a collapsed one hides it.
+		await waitFor(() => expect(container.querySelector('[data-id="1"]')).toBeInTheDocument());
+	});
+
+	it('keeps groups without an errored node collapsed when groupExpansionMode is "errored"', async () => {
+		const workflow = createTestWorkflow({
+			nodes: [createTestNode({ id: '1', name: 'Node 1' })],
+			connections: {},
+			nodeGroups: [{ id: 'g1', name: 'Group 1', nodeIds: ['1'] }],
+		});
+		setupWorkflow(workflow);
+
+		const { container } = renderComponent({ props: { groupExpansionMode: 'errored' } });
+
+		await waitFor(() =>
+			expect(
+				container.querySelector(`[data-id="${CANVAS_NODE_GROUP_ID_PREFIX}g1"]`),
+			).toBeInTheDocument(),
+		);
+		expect(container.querySelector('[data-id="1"]')).not.toBeInTheDocument();
 	});
 
 	it('should handle empty nodes and connections gracefully', async () => {
@@ -103,13 +203,10 @@ describe('WorkflowCanvas', () => {
 			nodes: [...stickyNodes],
 			connections: {},
 		});
-
-		const workflowObject = createTestWorkflowObject(workflow);
+		setupWorkflow(workflow);
 
 		const { container } = renderComponent({
 			props: {
-				workflow,
-				workflowObject,
 				fallbackNodes,
 				showFallbackNodes: true,
 			},
@@ -137,13 +234,10 @@ describe('WorkflowCanvas', () => {
 			nodes,
 			connections: {},
 		});
-
-		const workflowObject = createTestWorkflowObject(workflow);
+		setupWorkflow(workflow);
 
 		const { container } = renderComponent({
 			props: {
-				workflow,
-				workflowObject,
 				fallbackNodes,
 				showFallbackNodes: false,
 			},

@@ -1,37 +1,45 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from 'vue';
+import { computed, inject, ref, onMounted, watch } from 'vue';
 import { useI18n } from '@n8n/i18n';
 import { useRouter } from 'vue-router';
 import { useEvaluationStore } from '@/features/ai/evaluation.ee/evaluation.store';
 import { useNodeTypesStore } from '@/app/stores/nodeTypes.store';
 import type { ActionType, WorkflowSettings } from '@/app/composables/useWorkflowsCache';
-import { useWorkflowSettingsCache } from '@/app/composables/useWorkflowsCache';
+import { actionTypes, useWorkflowSettingsCache } from '@/app/composables/useWorkflowsCache';
 import { useUIStore } from '@/app/stores/ui.store';
-import type { IWorkflowDb } from '@/Interface';
 import {
 	WORKFLOW_SETTINGS_MODAL_KEY,
 	WORKFLOW_ACTIVE_MODAL_KEY,
-	VIEWS,
 	MODAL_CONFIRM,
 	EVALUATIONS_DOCS_URL,
 	ERROR_WORKFLOW_DOCS_URL,
 	TIME_SAVED_DOCS_URL,
+	TIME_SAVED_NODE_TYPE,
+	ERROR_TRIGGER_NODE_TYPE,
 } from '@/app/constants';
+import { VIEWS } from '@n8n/frontend-constants/views';
 import { useMessage } from '@/app/composables/useMessage';
-import { useTelemetry } from '@/app/composables/useTelemetry';
+import { useTelemetry } from '@n8n/composables/useTelemetry';
 import { useSourceControlStore } from '@/features/integrations/sourceControl.ee/sourceControl.store';
-import { MCP_DOCS_PAGE_URL } from '@/features/ai/mcpAccess/mcp.constants';
-import { useMcp } from '@/features/ai/mcpAccess/composables/useMcp';
+import { MCP_DOCS_PAGE_URL, MCP_SETTINGS_VIEW } from '@n8n/frontend-module-mcp';
 
 import { N8nSuggestedActions } from '@n8n/design-system';
-import { useSettingsStore } from '@/app/stores/settings.store';
+import { useSettingsStore } from '@n8n/stores/settings.store';
+import { useUsersStore } from '@n8n/stores/users.store';
+import { WorkflowDocumentStoreKey } from '@/app/constants/injectionKeys';
+import { useWorkflowEvaluationState } from '@/features/ai/evaluation.ee/composables/useWorkflowEvaluationState';
+import { useAiGatewayTopUp } from '@/app/composables/useAiGatewayTopUp';
+import { useProductionChecklistCreditsItem } from '@/experiments/gatewayCreditsTopUpNudges/composables/useProductionChecklistCreditsItem';
+
 const props = defineProps<{
-	workflow: IWorkflowDb;
+	hideTrigger?: boolean;
+	disableAutoOpen?: boolean;
 }>();
 
 const i18n = useI18n();
 const router = useRouter();
 const evaluationStore = useEvaluationStore();
+const evaluationState = useWorkflowEvaluationState();
 const nodeTypesStore = useNodeTypesStore();
 const workflowsCache = useWorkflowSettingsCache();
 const uiStore = useUIStore();
@@ -39,67 +47,104 @@ const message = useMessage();
 const telemetry = useTelemetry();
 const sourceControlStore = useSourceControlStore();
 const settingsStore = useSettingsStore();
-const { isEligibleForMcpAccess } = useMcp();
+const usersStore = useUsersStore();
+const workflowDocumentStore = inject(WorkflowDocumentStoreKey, null);
+const { openTopUp } = useAiGatewayTopUp();
 
 const isPopoverOpen = ref(false);
 const cachedSettings = ref<WorkflowSettings | null>(null);
 
+const nodes = computed(() => workflowDocumentStore?.value?.allNodes ?? []);
 const hasAINode = computed(() => {
-	const nodes = props.workflow.nodes;
-	return nodes.some((node) => {
+	return nodes.value.some((node) => {
 		const nodeType = nodeTypesStore.getNodeType(node.type, node.typeVersion);
 		return nodeType?.codex?.categories?.includes('AI');
 	});
 });
 
 const hasEvaluationSetOutputsNode = computed((): boolean => {
-	return evaluationStore.evaluationSetOutputsNodeExist;
+	return evaluationState.evaluationSetOutputsNodeExist.value;
 });
 
 const hasErrorWorkflow = computed(() => {
-	return !!props.workflow.settings?.errorWorkflow;
+	const errorWorkflow = workflowDocumentStore?.value?.settings?.errorWorkflow;
+	return !!errorWorkflow;
+});
+
+const isErrorWorkflow = computed(() => {
+	return nodes.value.some(
+		(node) => node.type === ERROR_TRIGGER_NODE_TYPE && node.disabled !== true,
+	);
+});
+
+const hasSavedTimeNodes = computed(() => {
+	return nodes.value.some((node) => node.type === TIME_SAVED_NODE_TYPE && node.disabled !== true);
 });
 
 const hasTimeSaved = computed(() => {
-	return props.workflow.settings?.timeSavedPerExecution !== undefined;
+	const timeSavedPerExecution = workflowDocumentStore?.value?.settings?.timeSavedPerExecution;
+	return timeSavedPerExecution !== undefined || hasSavedTimeNodes.value;
 });
 
 const isActivationModalOpen = computed(() => {
 	return uiStore.isModalActiveById[WORKFLOW_ACTIVE_MODAL_KEY];
 });
 
+const isAnyModalOpen = computed(() => uiStore.isAnyModalOpen);
+
 const isProtectedEnvironment = computed(() => {
 	return sourceControlStore.preferences.branchReadOnly;
 });
 
-// Show MCP action if:
-// - MCP module is active
-// - Instance-level access is enabled
-// - Workflow is eligible for MCP access
-const isMcpAvailable = computed(() => {
-	return (
-		settingsStore.isModuleActive('mcp') &&
-		settingsStore.moduleSettings.mcp?.mcpAccessEnabled &&
-		isEligibleForMcpAccess(props.workflow)
-	);
+const isOwner = computed(() => usersStore.isInstanceOwner);
+const isAdmin = computed(() => usersStore.isAdmin);
+
+const isMcpModuleEnabled = computed(() => {
+	return settingsStore.isModuleActive('mcp');
 });
 
+const isMcpAccessEnabled = computed(() => {
+	return settingsStore.moduleSettings.mcp?.mcpAccessEnabled ?? false;
+});
+
+const canToggleInstanceMCPAccess = computed(() => isOwner.value || isAdmin.value);
+
+type ChecklistAction = {
+	id: ActionType;
+	title: string;
+	description: string;
+	moreInfoLink?: string;
+	actionLabel?: string;
+	variant?: 'default' | 'warning';
+	completed: boolean;
+};
+
 const availableActions = computed(() => {
-	if (!props.workflow.active || workflowsCache.isCacheLoading.value) {
+	if (workflowsCache.isCacheLoading.value) {
 		return [];
 	}
+	const hasPublishedVersion = !!workflowDocumentStore?.value?.activeVersionId;
 
-	const actions: Array<{
-		id: ActionType;
-		title: string;
-		description: string;
-		moreInfoLink: string;
-		completed: boolean;
-	}> = [];
+	const actions: ChecklistAction[] = [];
 	const suggestedActionSettings = cachedSettings.value?.suggestedActions ?? {};
 
+	// "Ignore all" from before this item did not store it. Then all the other types are ignored.
+	const isCreditsItemIgnored =
+		!!suggestedActionSettings.gatewayCredits?.ignored ||
+		actionTypes.every(
+			(type) => type === 'gatewayCredits' || suggestedActionSettings[type]?.ignored,
+		);
+	// Listed first: running out of credits stops the production runs.
+	if (gatewayCreditsItem.value && !isCreditsItemIgnored) {
+		actions.push({ id: 'gatewayCredits', ...gatewayCreditsItem.value });
+	}
+
 	// Error workflow action
-	if (!suggestedActionSettings.errorWorkflow?.ignored) {
+	if (
+		hasPublishedVersion &&
+		!isErrorWorkflow.value &&
+		!suggestedActionSettings.errorWorkflow?.ignored
+	) {
 		actions.push({
 			id: 'errorWorkflow',
 			title: i18n.baseText('workflowProductionChecklist.errorWorkflow.title'),
@@ -111,6 +156,7 @@ const availableActions = computed(() => {
 
 	// Evaluations action
 	if (
+		hasPublishedVersion &&
 		hasAINode.value &&
 		evaluationStore.isEvaluationEnabled &&
 		!suggestedActionSettings.evaluations?.ignored
@@ -125,7 +171,7 @@ const availableActions = computed(() => {
 	}
 
 	// Time saved action
-	if (!suggestedActionSettings.timeSaved?.ignored) {
+	if (hasPublishedVersion && !suggestedActionSettings.timeSaved?.ignored) {
 		actions.push({
 			id: 'timeSaved',
 			title: i18n.baseText('workflowProductionChecklist.timeSaved.title'),
@@ -135,46 +181,98 @@ const availableActions = computed(() => {
 		});
 	}
 
-	if (isMcpAvailable.value && !suggestedActionSettings['mcp-access']?.ignored) {
-		actions.push({
-			id: 'mcp-access',
-			title: i18n.baseText('mcp.productionCheklist.title'),
-			description: i18n.baseText('mcp.productionCheklist.description'),
-			moreInfoLink: MCP_DOCS_PAGE_URL,
-			completed: props.workflow.settings?.availableInMCP ?? false,
-		});
+	// MCP access action
+	const mcpAction = getMcpAction();
+	if (mcpAction) {
+		actions.push(mcpAction);
 	}
 
 	return actions;
+
+	function getMcpAction(): {
+		id: ActionType;
+		title: string;
+		description: string;
+		moreInfoLink: string;
+		completed: boolean;
+	} | null {
+		if (!isMcpModuleEnabled.value) return null;
+
+		const baseAction = {
+			title: i18n.baseText('mcp.productionChecklist.title'),
+			moreInfoLink: MCP_DOCS_PAGE_URL,
+		};
+
+		// Instance-level MCP access is disabled - show action to enable it
+		if (!isMcpAccessEnabled.value) {
+			// Only show to admins if not ignored
+			if (
+				!canToggleInstanceMCPAccess.value ||
+				suggestedActionSettings['instance-mcp-access']?.ignored
+			) {
+				return null;
+			}
+
+			return {
+				...baseAction,
+				id: 'instance-mcp-access',
+				description: i18n.baseText('mcp.productionChecklist.instance.description'),
+				completed: false,
+			};
+		}
+
+		// Workflow-level MCP access (instance-level is enabled)
+		if (suggestedActionSettings['workflow-mcp-access']?.ignored) {
+			return null;
+		}
+
+		return {
+			...baseAction,
+			id: 'workflow-mcp-access',
+			description: i18n.baseText('mcp.productionChecklist.workflow.description'),
+			completed: workflowDocumentStore?.value?.settings?.availableInMCP ?? false,
+		};
+	}
 });
 
 async function loadWorkflowSettings() {
-	if (props.workflow.id) {
-		// todo add global config
-		cachedSettings.value = await workflowsCache.getMergedWorkflowSettings(props.workflow.id);
+	if (workflowDocumentStore?.value?.workflowId) {
+		cachedSettings.value = await workflowsCache.getMergedWorkflowSettings(
+			workflowDocumentStore?.value.workflowId,
+		);
 	}
 }
 
 async function handleActionClick(actionId: string) {
-	if (actionId === 'evaluations') {
-		// Navigate to evaluations
-		await router.push({
-			name: VIEWS.EVALUATION_EDIT,
-			params: { name: props.workflow.id },
-		});
-	} else if (
-		actionId === 'errorWorkflow' ||
-		actionId === 'timeSaved' ||
-		actionId === 'mcp-access'
-	) {
-		// Open workflow settings modal
-		uiStore.openModal(WORKFLOW_SETTINGS_MODAL_KEY);
+	switch (actionId) {
+		case 'evaluations':
+			// Navigate to evaluations
+			await router.push({
+				name: VIEWS.EVALUATION_EDIT,
+				params: { workflowId: workflowDocumentStore?.value?.workflowId },
+			});
+			break;
+		case 'errorWorkflow':
+		case 'timeSaved':
+		case 'workflow-mcp-access':
+			// Open workflow settings modal
+			uiStore.openModal(WORKFLOW_SETTINGS_MODAL_KEY);
+			break;
+		case 'gatewayCredits':
+			void openTopUp({ source: 'production_checklist' });
+			break;
+		case 'instance-mcp-access':
+			// Open settings page
+			await router.push({ name: MCP_SETTINGS_VIEW });
+			break;
+		default:
+			break;
 	}
 	isPopoverOpen.value = false;
 }
 
 function isValidAction(action: string): action is ActionType {
-	return ['evaluations', 'errorWorkflow', 'timeSaved', 'mcp-access'].includes(action);
+	return actionTypes.some((type) => type === action);
 }
 
 async function handleIgnoreClick(actionId: string) {
@@ -182,7 +280,10 @@ async function handleIgnoreClick(actionId: string) {
 		return;
 	}
 
-	await workflowsCache.ignoreSuggestedAction(props.workflow.id, actionId);
+	await workflowsCache.ignoreSuggestedAction(
+		workflowDocumentStore?.value?.workflowId ?? '',
+		actionId,
+	);
 	await loadWorkflowSettings();
 
 	telemetry.track('user clicked ignore suggested action', {
@@ -200,9 +301,8 @@ async function handleIgnoreAll() {
 	);
 
 	if (ignoreAllConfirmed === MODAL_CONFIRM) {
-		await workflowsCache.ignoreAllSuggestedActionsForAllWorkflows(
-			availableActions.value.map((action) => action.id),
-		);
+		// Ignore every action type, also the ones that this workflow does not show
+		await workflowsCache.ignoreAllSuggestedActionsForAllWorkflows([...actionTypes]);
 		await loadWorkflowSettings();
 
 		telemetry.track('user clicked ignore suggested actions for all workflows');
@@ -226,20 +326,100 @@ function handlePopoverOpenChange(open: boolean) {
 	}
 }
 
-// Watch for workflow activation
-watch(
-	() => props.workflow.active,
-	async (isActive, wasActive) => {
-		if (isActive && !wasActive) {
-			// Check if this is the first activation
-			if (!cachedSettings.value?.firstActivatedAt) {
-				setTimeout(() => {
-					openSuggestedActions();
-				}, 0); // Ensure UI is ready and availableActions.length > 0
+// With the publication service, activeVersionId flips optimistically when the
+// publish request returns; whether the triggers actually registered arrives
+// later as a lifecycle push. Only count the workflow as activated once the
+// lifecycle confirms it, so a failed publish never auto-opens the checklist
+// (ADO-4969). Without the service, activation is synchronous and
+// activeVersionId is already authoritative (the lifecycle stays 'idle' there).
+const isConfirmedActive = computed(() => {
+	if (!workflowDocumentStore?.value?.activeVersionId) {
+		return false;
+	}
+
+	if (settingsStore.isWorkflowPublicationServiceEnabled) {
+		return workflowDocumentStore.value.publicationStatus === 'published';
+	}
+
+	return true;
+});
+
+const { item: gatewayCreditsItem } = useProductionChecklistCreditsItem({
+	workflowId: () => workflowDocumentStore?.value?.workflowId,
+	nodes: () => nodes.value,
+	isPublished: () => isConfirmedActive.value,
+});
+
+// Set when an activation arrives while auto-open is disabled. firstActivatedAt
+// stays unset, and the activation is handled once auto-open is enabled again.
+let hasDeferredActivation = false;
+
+async function handleConfirmedActivation() {
+	const workflowId = workflowDocumentStore?.value?.workflowId ?? '';
+	// Make sure the checklist opens only on the first activation, also when the
+	// workflow loads as active before onMounted has read the cache.
+	const { firstActivatedAt } = await workflowsCache.getWorkflowSettings(workflowId);
+
+	// Auto-open can be disabled while the settings load, e.g. after a route change
+	if (props.disableAutoOpen) {
+		hasDeferredActivation = true;
+		return;
+	}
+
+	if (!firstActivatedAt && isAnyModalOpen.value) {
+		// Defer opening until any open modal closes so the popover doesn't paint
+		// over it. Record the first activation only when the popover opens.
+		const stop = watch(isAnyModalOpen, async (isOpen) => {
+			if (isOpen) {
+				return;
 			}
 
-			// Update firstActivatedAt after opening popover
-			await workflowsCache.updateFirstActivatedAt(props.workflow.id);
+			stop();
+			if (props.disableAutoOpen) {
+				hasDeferredActivation = true;
+				return;
+			}
+
+			openSuggestedActions();
+			await workflowsCache.updateFirstActivatedAt(workflowId);
+		});
+		return;
+	}
+
+	if (!firstActivatedAt) {
+		setTimeout(() => {
+			openSuggestedActions();
+		}, 0); // Ensure UI is ready and availableActions.length > 0
+	}
+
+	// Update firstActivatedAt after opening popover
+	await workflowsCache.updateFirstActivatedAt(workflowId);
+}
+
+// Watch for workflow activation
+watch(isConfirmedActive, async (isActive, wasActive) => {
+	if (!isActive || wasActive) {
+		return;
+	}
+
+	if (props.disableAutoOpen) {
+		hasDeferredActivation = true;
+		return;
+	}
+
+	await handleConfirmedActivation();
+});
+
+watch(
+	() => props.disableAutoOpen,
+	async (isDisabled) => {
+		if (isDisabled || !hasDeferredActivation) {
+			return;
+		}
+
+		hasDeferredActivation = false;
+		if (isConfirmedActive.value) {
+			await handleConfirmedActivation();
 		}
 	},
 );
@@ -247,19 +427,27 @@ watch(
 onMounted(async () => {
 	await loadWorkflowSettings();
 });
+
+// Whether the checklist has anything to show, so hosts can gate their entry
+// point on it. Completed actions still count: the checklist stays reachable.
+const hasActions = computed(() => availableActions.value.length > 0);
+
+defineExpose({ open: openSuggestedActions, hasActions });
 </script>
 
 <template>
 	<N8nSuggestedActions
 		v-if="availableActions.length > 0"
 		:open="isPopoverOpen"
+		:hide-trigger="hideTrigger"
 		:title="i18n.baseText('workflowProductionChecklist.title')"
 		:actions="availableActions"
 		:ignore-all-label="i18n.baseText('workflowProductionChecklist.turnOffWorkflowSuggestions')"
 		:notice="
 			isProtectedEnvironment ? i18n.baseText('workflowProductionChecklist.readOnlyNotice') : ''
 		"
-		popover-alignment="end"
+		popover-alignment="start"
+		:popover-side-offset="0"
 		@action-click="handleActionClick"
 		@ignore-click="handleIgnoreClick"
 		@ignore-all="handleIgnoreAll"

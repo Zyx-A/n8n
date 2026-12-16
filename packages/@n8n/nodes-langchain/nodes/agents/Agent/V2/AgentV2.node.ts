@@ -8,7 +8,7 @@ import type {
 } from 'n8n-workflow';
 
 import {
-	promptTypeOptions,
+	promptTypeOptionsDeprecated,
 	textFromGuardrailsNode,
 	textFromPreviousNode,
 	textInput,
@@ -16,7 +16,7 @@ import {
 
 import { getToolsAgentProperties } from '../agents/ToolsAgent/V2/description';
 import { toolsAgentExecute } from '../agents/ToolsAgent/V2/execute';
-import { getInputs } from '../utils';
+import { assertToolsAgentMode, getInputs } from '../utils';
 
 export class AgentV2 implements INodeType {
 	description: INodeTypeDescription;
@@ -24,10 +24,11 @@ export class AgentV2 implements INodeType {
 	constructor(baseDescription: INodeTypeBaseDescription) {
 		this.description = {
 			...baseDescription,
-			version: [2, 2.1, 2.2],
+			// Versions 1 to 1.9 are served by this implementation as well
+			version: [1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2, 2.1, 2.2],
+			iconColor: 'black',
 			defaults: {
 				name: 'AI Agent',
-				color: '#404040',
 			},
 			inputs: `={{
 				((hasOutputParser, needsFallback) => {
@@ -36,29 +37,20 @@ export class AgentV2 implements INodeType {
 				})($parameter.hasOutputParser === undefined || $parameter.hasOutputParser === true, $parameter.needsFallback !== undefined && $parameter.needsFallback === true)
 			}}`,
 			outputs: [NodeConnectionTypes.Main],
-			properties: [
-				{
-					displayName:
-						'Tip: Get a feel for agents with our quick <a href="https://docs.n8n.io/advanced-ai/intro-tutorial/" target="_blank">tutorial</a> or see an <a href="/workflows/templates/1954" target="_blank">example</a> of how this node works',
-					name: 'aiAgentStarterCallout',
-					type: 'callout',
-					default: '',
-				},
-				{
-					// eslint-disable-next-line n8n-nodes-base/node-param-display-name-miscased
-					displayName: 'Get started faster with our',
-					name: 'preBuiltAgentsCallout',
-					type: 'callout',
-					typeOptions: {
-						calloutAction: {
-							label: 'pre-built agents',
-							icon: 'bot',
-							type: 'openPreBuiltAgentsCollection',
-						},
+			builderHint: {
+				...baseDescription.builderHint,
+				inputs: {
+					ai_languageModel: { required: true },
+					ai_memory: { required: false },
+					ai_tool: { required: false },
+					ai_outputParser: {
+						required: false,
+						displayOptions: { show: { hasOutputParser: [true] } },
 					},
-					default: '',
 				},
-				promptTypeOptions,
+			},
+			properties: [
+				promptTypeOptionsDeprecated,
 				{
 					...textFromGuardrailsNode,
 					displayOptions: {
@@ -141,6 +133,8 @@ export class AgentV2 implements INodeType {
 	}
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
+		assertToolsAgentMode(this);
+
 		return await toolsAgentExecute.call(this);
 	}
 }

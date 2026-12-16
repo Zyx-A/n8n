@@ -1,14 +1,23 @@
-import type { NotificationOptions as ElementNotificationOptions } from 'element-plus';
+import type { ResourceEditorDestination } from '@/features/collaboration/projects/projects.types';
 import type {
+	AgentJsonConfig,
 	FrontendSettings,
+	InstanceAiCredentialSetupHint,
 	IUserManagementSettings,
 	IVersionNotificationSettings,
 	Role,
+	WorkflowListPublicationStatus,
 } from '@n8n/api-types';
 import type { ILogInStatus } from '@/features/settings/users/users.types';
-import type { IUsedCredential } from '@/features/credentials/credentials.types';
-import type { Scope } from '@n8n/permissions';
-import type { NodeCreatorTag } from '@n8n/design-system';
+import type { NodeViewItemSection } from '@/features/shared/nodeCreator/views/viewsData';
+import type {
+	CredentialPayload,
+	CredentialTypeUsability,
+	IUsedCredential,
+} from '@/features/credentials/credentials.types';
+import type { Scope, WorkflowSharingRole } from '@n8n/permissions';
+import type { NodeCreatorTag, IconName, IconColor, BinaryMetadata } from '@n8n/design-system';
+import type { DisplayMode, ModalState, SlotResourcesListFilters } from '@n8n/frontend-module-sdk';
 import type {
 	GenericValue,
 	IConnections,
@@ -23,21 +32,23 @@ import type {
 	INodeListSearchItems,
 	NodeParameterValueType,
 	IDisplayOptions,
-	FeatureFlags,
 	ITelemetryTrackProperties,
 	WorkflowSettings,
+	WorkflowSettingsBinaryMode,
 	INodeExecutionData,
 	NodeConnectionType,
 	StartNodeData,
 	ITaskData,
 	ISourceData,
 	PublicInstalledPackage,
+	IDestinationNode,
+	AgentRequestQuery,
+	IWorkflowGroup,
 } from 'n8n-workflow';
 import type { Version } from '@n8n/rest-api-client/api/versions';
 import type { Cloud, InstanceUsage } from '@n8n/rest-api-client/api/cloudPlans';
 import type {
 	WorkflowMetadata,
-	WorkflowData,
 	WorkflowDataCreate,
 	WorkflowDataUpdate,
 } from '@n8n/rest-api-client/api/workflows';
@@ -50,68 +61,51 @@ import type {
 	AI_OTHERS_NODE_CREATOR_VIEW,
 	AI_UNCATEGORIZED_CATEGORY,
 	AI_EVALUATION,
+	HUMAN_IN_THE_LOOP_CATEGORY,
 } from '@/app/constants';
 import type { CREDENTIAL_EDIT_MODAL_KEY } from '@/features/credentials/credentials.constants';
 import type { BulkCommand, Undoable } from '@/app/models/history';
 
 import type { ProjectSharingData } from '@/features/collaboration/projects/projects.types';
-import type { IconName } from '@n8n/design-system/src/components/N8nIcon/icons';
 import type {
 	BaseFolderItem,
 	FolderListItem,
 	ResourceParentFolder,
 } from '@/features/core/folders/folders.types';
+import type { WorkflowHistory } from '@n8n/rest-api-client/api/workflowHistory';
 
-export * from '@n8n/design-system/types';
+// Enumerated rather than `export *` from the package root: the root also exports
+// every component, so a wildcard here would pull the whole library into the module
+// graph of every file that imports from `@/Interface`. These are the design-system
+// types actually consumed through this module.
+export type {
+	ActionDropdownItem,
+	BinaryMetadata,
+	ButtonSize,
+	DatatableColumn,
+	Direction,
+	FormFieldValueUpdate,
+	FormValues,
+	IFormBoxConfig,
+	IFormInput,
+	IFormInputs,
+	IMenuItem,
+	InputAutocompletePropType,
+	InputSize,
+	KeyboardShortcut,
+	ResizeData,
+	Rule,
+	RuleGroup,
+	TabOptions,
+	UserAction,
+} from '@n8n/design-system';
 
 declare global {
 	interface Window {
-		posthog?: {
-			init(
-				key: string,
-				options?: {
-					api_host?: string;
-					autocapture?: boolean;
-					disable_session_recording?: boolean;
-					debug?: boolean;
-					bootstrap?: {
-						distinctId?: string;
-						isIdentifiedID?: boolean;
-						featureFlags: FeatureFlags;
-					};
-					session_recording?: {
-						maskAllInputs?: boolean;
-						maskInputFn?: ((text: string, element?: HTMLElement) => string) | null;
-					};
-				},
-			): void;
-			isFeatureEnabled?(flagName: string): boolean;
-			getFeatureFlag?(flagName: string): boolean | string;
-			identify?(
-				id: string,
-				userProperties?: Record<string, string | number>,
-				userPropertiesOnce?: Record<string, string>,
-			): void;
-			reset?(resetDeviceId?: boolean): void;
-			onFeatureFlags?(callback: (keys: string[], map: FeatureFlags) => void): void;
-			reloadFeatureFlags?(): void;
-			capture?(event: string, properties: IDataObject): void;
-			register?(metadata: IDataObject): void;
-			people?: {
-				set?(metadata: IDataObject): void;
-			};
-			debug?(): void;
-			get_session_id?(): string | null;
-		};
 		analytics?: {
 			identify(userId: string): void;
 			track(event: string, properties?: ITelemetryTrackProperties): void;
 			page(category: string, name: string, properties?: ITelemetryTrackProperties): void;
-		};
-		featureFlags?: {
-			getAll: () => FeatureFlags;
-			getVariant: (name: string) => string | boolean | undefined;
-			override: (name: string, value: string) => void;
 		};
 	}
 }
@@ -155,6 +149,7 @@ export interface INodeUi extends INode {
 	name: string;
 	pinData?: IDataObject;
 	draggable?: boolean;
+	placeholder?: boolean;
 }
 
 export interface INodeTypesMaxCount {
@@ -181,17 +176,18 @@ export interface IAiDataContent {
 }
 
 export interface IStartRunData {
-	workflowData: WorkflowData;
+	workflowId: string;
 	startNodes?: StartNodeData[];
-	destinationNode?: string;
+	destinationNode?: IDestinationNode;
 	runData?: IRunData;
 	dirtyNodeNames?: string[];
 	triggerToStartFrom?: {
 		name: string;
 		data?: ITaskData;
 	};
+	chatSessionId?: string;
 	agentRequest?: {
-		query: NodeParameterValueType;
+		query: AgentRequestQuery;
 		tool: {
 			name: NodeParameterValueType;
 		};
@@ -247,17 +243,23 @@ export interface IWorkflowDb {
 	pinData?: IPinData;
 	sharedWithProjects?: ProjectSharingData[];
 	homeProject?: ProjectSharingData;
+	// Raw ownership relation returned by `GET /workflows/:id` only when the
+	// sharing license is inactive (the licensed path assembles `homeProject`
+	// instead). Kept so the client can derive `homeProject` from it — see the
+	// workflowDocument store hydration.
+	shared?: Array<{ role: WorkflowSharingRole; project: ProjectSharingData }>;
 	scopes?: Scope[];
 	versionId: string;
+	activeVersionId: string | null;
 	usedCredentials?: IUsedCredential[];
 	meta?: WorkflowMetadata;
-	parentFolder?: {
-		id: string;
-		name: string;
-		parentFolderId: string | null;
+	parentFolder?: ResourceParentFolder & {
 		createdAt?: string;
 		updatedAt?: string;
 	};
+	activeVersion?: WorkflowHistory | null;
+	checksum?: string;
+	nodeGroups?: IWorkflowGroup[];
 }
 
 // For workflow list we don't need the full workflow data
@@ -276,6 +278,7 @@ export type WorkflowResource = BaseResource & {
 	updatedAt: string;
 	createdAt: string;
 	active: boolean;
+	activeVersionId: string | null;
 	isArchived: boolean;
 	homeProject?: ProjectSharingData;
 	scopes?: Scope[];
@@ -284,6 +287,8 @@ export type WorkflowResource = BaseResource & {
 	readOnly: boolean;
 	parentFolder?: ResourceParentFolder;
 	settings?: Partial<IWorkflowSettings>;
+	hasResolvableCredentials?: boolean;
+	publicationStatus?: WorkflowListPublicationStatus;
 };
 
 export type VariableResource = BaseResource & {
@@ -295,6 +300,7 @@ export type VariableResource = BaseResource & {
 
 export type CredentialsResource = BaseResource & {
 	resourceType: 'credential';
+	description?: string | null;
 	updatedAt: string;
 	createdAt: string;
 	type: string;
@@ -303,6 +309,14 @@ export type CredentialsResource = BaseResource & {
 	sharedWithProjects?: ProjectSharingData[];
 	readOnly: boolean;
 	needsSetup: boolean;
+	/** Why workflows cannot use this credential, when a policy restricts its type or its nodes. */
+	restriction?: CredentialTypeUsability;
+	/** The project whose policy set the restriction: the listed project, or else the home project. */
+	restrictionProject?: { id: string; type?: ProjectSharingData['type'] };
+	isGlobal?: boolean;
+	isResolvable?: boolean;
+	connectedByMe?: boolean;
+	connectedAccountIdentifier?: string;
 };
 
 // Base resource types that are always available
@@ -319,11 +333,7 @@ export interface ModuleResources {}
 // The Resource type is the union of core resources and any module resources
 export type Resource = CoreResource | ModuleResources[keyof ModuleResources];
 
-export type BaseFilters = {
-	search: string;
-	homeProject: string;
-	[key: string]: boolean | string | string[];
-};
+export type BaseFilters = SlotResourcesListFilters;
 
 export type SortingAndPaginationUpdates = {
 	page?: number;
@@ -335,8 +345,10 @@ export type WorkflowListItem = Omit<
 	IWorkflowDb,
 	'nodes' | 'connections' | 'pinData' | 'usedCredentials' | 'meta'
 > & {
-	resource: 'workflow';
+	resource?: 'workflow'; // only included if list may contain folders
 	description?: string;
+	hasResolvableCredentials?: boolean;
+	publicationStatus?: WorkflowListPublicationStatus;
 };
 
 export type WorkflowListResource = WorkflowListItem | FolderListItem;
@@ -346,6 +358,7 @@ export interface IWorkflowShortResponse {
 	id: string;
 	name: string;
 	active: boolean;
+	activeVersionId: string | null;
 	createdAt: number | string;
 	updatedAt: number | string;
 	tags: ITag[];
@@ -370,13 +383,6 @@ export interface IActivationError {
 
 export interface IShareWorkflowsPayload {
 	shareWithIds: string[];
-}
-
-export const enum UserManagementAuthenticationMethod {
-	Email = 'email',
-	Ldap = 'ldap',
-	Saml = 'saml',
-	Oidc = 'oidc',
 }
 
 export interface IPermissionGroup {
@@ -413,6 +419,7 @@ export interface IWorkflowSettings extends IWorkflowSettingsWorkflow {
 	callerIds?: string;
 	callerPolicy?: WorkflowSettings.CallerPolicy;
 	executionOrder: NonNullable<IWorkflowSettingsWorkflow['executionOrder']>;
+	binaryMode?: WorkflowSettingsBinaryMode;
 	availableInMCP?: boolean;
 }
 
@@ -421,8 +428,6 @@ export interface ITimeoutHMS {
 	minutes: number;
 	seconds: number;
 }
-
-export type WorkflowTitleStatus = 'EXECUTING' | 'IDLE' | 'ERROR' | 'DEBUG';
 
 export type ExtractActionKeys<T> = T extends SimplifiedNodeType ? T['name'] : never;
 
@@ -443,8 +448,10 @@ export type SimplifiedNodeType = Pick<
 	| 'codex'
 	| 'defaults'
 	| 'outputs'
+	| 'deprecated'
 > & {
-	tag?: string;
+	tag?: NodeCreatorTag;
+	isNew?: boolean;
 };
 export interface SubcategoryItemProps {
 	description?: string;
@@ -454,11 +461,16 @@ export interface SubcategoryItemProps {
 		color?: string;
 	};
 	panelClass?: string;
+	connectionType?: NodeConnectionType;
 	title?: string;
 	subcategory?: string;
 	defaults?: INodeParameters;
 	forceIncludeNodes?: string[];
-	sections?: string[];
+	sections?: string[] | NodeViewItemSection[];
+	items?: INodeCreateElement[];
+	new?: boolean;
+	hideActions?: boolean;
+	actionsFilter?: (items: ActionTypeDescription[]) => ActionTypeDescription[];
 }
 export interface ViewItemProps {
 	title: string;
@@ -488,6 +500,14 @@ export interface OpenTemplateItemProps {
 	icon?: string;
 	tag?: NodeCreatorTag;
 	compact?: boolean;
+}
+
+export interface AgentItemProps {
+	name: string;
+	description?: string;
+	variant: 'create' | 'existing';
+	agentId?: string;
+	personalisation?: AgentJsonConfig['personalisation'] | null;
 }
 
 export interface ActionTypeDescription extends SimplifiedNodeType {
@@ -534,10 +554,28 @@ export interface SectionCreateElement extends CreateElementBase {
 	type: 'section';
 	title: string;
 	children: INodeCreateElement[];
+	/**
+	 * Whether to show a separator at the bottom of the expanded section
+	 */
+	showSeparator?: boolean;
+	/**
+	 * Whether to render the section without its category header
+	 */
+	hideHeader?: boolean;
+	/**
+	 * Extra element rendered at the trailing edge of the section header.
+	 * Identifies what to render; the renderer maps it to a component.
+	 */
+	trailing?: 'creditsBalance';
 }
 
 export interface ViewCreateElement extends CreateElementBase {
 	type: 'view';
+	properties: ViewItemProps;
+}
+
+export interface CommandCreateElement extends CreateElementBase {
+	type: 'command';
 	properties: ViewItemProps;
 }
 
@@ -563,14 +601,21 @@ export interface ActionCreateElement extends CreateElementBase {
 	properties: ActionTypeDescription;
 }
 
+export interface AgentCreateElement extends CreateElementBase {
+	type: 'agent';
+	properties: AgentItemProps;
+}
+
 export type INodeCreateElement =
 	| NodeCreateElement
 	| CategoryCreateElement
 	| SubcategoryCreateElement
 	| SectionCreateElement
 	| ViewCreateElement
+	| CommandCreateElement
 	| LabelCreateElement
 	| ActionCreateElement
+	| AgentCreateElement
 	| LinkCreateElement
 	| OpenTemplateElement;
 
@@ -610,20 +655,57 @@ export type Modals = {
 
 export type ModalKey = keyof Modals;
 
-export type ModalState = {
-	open: boolean;
-	mode?: string | null;
-	data?: Record<string, unknown>;
-	activeId?: string | null;
-	curlCommand?: string;
-	httpNodeParameters?: string;
-};
+// `ModalState` is owned by `@n8n/frontend-module-sdk`; re-exported here so existing
+// `@/Interface` importers stay unchanged.
+export type { ModalState };
 
 export interface NewCredentialsModal extends ModalState {
+	notice?: () => string;
+	initialName?: string;
+	initialData?: Record<string, unknown>;
+	destination?: ResourceEditorDestination;
+	createCredential?: (details: CredentialPayload, projectId: string) => Promise<string>;
+	onInitializeError?: (error: unknown) => void;
 	showAuthSelector?: boolean;
+	forceManualMode?: boolean;
+	closeOnSave?: boolean;
+	fixedCredentialsOnly?: boolean;
+	onCredentialCreated?: (credential: { id: string }) => void;
+	projectId?: string;
+	suggestedName?: string;
+	/** Workflow the credential is being set up for, supplied by workflow-scoped
+	 * surfaces (NDV, Instance AI workflow setup) for telemetry attribution — the
+	 * modal itself can open where no workflow document is loaded. */
+	workflowId?: string;
+	/** Agent-supplied Templated Custom Auth recipe — pre-fills the credential's
+	 * template fields so the modal opens on the guided simple view. */
+	credentialSetupHint?: InstanceAiCredentialSetupHint;
+	nodeName?: string;
+	contextNode?: INodeUi;
+	hideAskAssistant?: boolean;
+	appendToBody?: boolean;
+	usageScope?: 'project' | 'instance';
+	/** The tab the modal opens on, for a surface that sends the user to one part of it. */
+	initialTab?: 'connection' | 'sharing' | 'details';
+	/** Behavior for the Instance AI credential setup-help button, supplied by the
+	 * surface that opened the modal (an editor capability, or the credentials list).
+	 * Resolves to whether the credential modal should close (false keeps it open for
+	 * a new-tab hand-off; true closes it for an in-thread append). */
+	instanceAiCredentialHelp?: (credential: {
+		credentialType: string;
+		displayName: string;
+		nodeName?: string;
+		nodeType?: string;
+		id?: string;
+		placeholderTitles?: string[];
+		docsUrl?: string;
+		documentationUrl?: string;
+		oauthRedirectUrl?: string;
+	}) => Promise<boolean>;
 }
 
-export type IRunDataDisplayMode = 'table' | 'json' | 'binary' | 'schema' | 'html' | 'ai';
+/** A built-in display mode, or the id of a display mode that a module registered. */
+export type IRunDataDisplayMode = DisplayMode;
 
 export interface TargetItem {
 	nodeName: string;
@@ -637,17 +719,14 @@ export type TargetNodeParameterContext = {
 	parameterPath: string;
 };
 
-export interface NotificationOptions extends Partial<ElementNotificationOptions> {
-	message: string | ElementNotificationOptions['message'];
-}
-
 export type NodeFilterType =
 	| typeof REGULAR_NODE_CREATOR_VIEW
 	| typeof TRIGGER_NODE_CREATOR_VIEW
 	| typeof AI_NODE_CREATOR_VIEW
 	| typeof AI_OTHERS_NODE_CREATOR_VIEW
 	| typeof AI_UNCATEGORIZED_CATEGORY
-	| typeof AI_EVALUATION;
+	| typeof AI_EVALUATION
+	| typeof HUMAN_IN_THE_LOOP_CATEGORY;
 
 export type NodeCreatorOpenSource =
 	| ''
@@ -656,19 +735,17 @@ export type NodeCreatorOpenSource =
 	| 'plus_endpoint'
 	| 'add_input_endpoint'
 	| 'trigger_placeholder_button'
-	| 'tab'
+	| 'node_shortcut'
 	| 'replace_node_action'
 	| 'node_connection_action'
 	| 'node_connection_drop'
 	| 'notice_error_message'
 	| 'add_node_button'
-	| 'add_evaluation_trigger_button'
 	| 'add_evaluation_node_button'
 	| 'templates_callout';
 
 export interface INodeCreatorState {
 	itemsFilter: string;
-	showScrim: boolean;
 	rootViewHistory: NodeFilterType[];
 	selectedView: NodeFilterType;
 	openSource: NodeCreatorOpenSource;
@@ -744,9 +821,11 @@ export interface IBounds {
 
 export interface ITab<Value extends string | number = string | number> {
 	value: Value;
-	label?: string;
+	label: string;
 	href?: string;
 	icon?: IconName;
+	iconPosition?: 'left' | 'right';
+	iconColor?: IconColor;
 	align?: 'right';
 	tooltip?: string;
 	notification?: boolean;
@@ -761,6 +840,7 @@ export interface ITabBarItem {
 export interface IResourceLocatorResultExpanded extends INodeListSearchItems {
 	linkAlt?: string;
 	isArchived?: boolean;
+	active?: boolean;
 }
 
 export interface CurlToJSONResponse {
@@ -795,9 +875,16 @@ export type SchemaType =
 	| 'object'
 	| 'function'
 	| 'null'
-	| 'undefined';
+	| 'undefined'
+	| 'binary';
 
-export type Schema = { type: SchemaType; key?: string; value: string | Schema[]; path: string };
+export type Schema = {
+	type: SchemaType;
+	key?: string;
+	value: string | Schema[];
+	path: string;
+	binaryData?: BinaryMetadata;
+};
 
 export type NodeAuthenticationOption = {
 	name: string;
@@ -805,69 +892,7 @@ export type NodeAuthenticationOption = {
 	displayOptions?: IDisplayOptions;
 };
 
-export interface CloudPlanState {
-	initialized: boolean;
-	data: Cloud.PlanData | null;
-	usage: InstanceUsage | null;
-	loadingPlan: boolean;
-}
-
 export type CloudPlanAndUsageData = Cloud.PlanData & { usage: InstanceUsage };
-
-export type CloudUpdateLinkSourceType =
-	| 'advanced-permissions'
-	| 'canvas-nav'
-	| 'concurrency'
-	| 'custom-data-filter'
-	| 'workflow_sharing'
-	| 'credential_sharing'
-	| 'settings-n8n-api'
-	| 'audit-logs'
-	| 'ldap'
-	| 'log-streaming'
-	| 'source-control'
-	| 'sso'
-	| 'usage_page'
-	| 'settings-users'
-	| 'variables'
-	| 'community-nodes'
-	| 'workflow-history'
-	| 'worker-view'
-	| 'external-secrets'
-	| 'rbac'
-	| 'debug'
-	| 'insights'
-	| 'evaluations'
-	| 'ai-builder-sidebar'
-	| 'ai-builder-canvas'
-	| 'custom-roles';
-
-export type UTMCampaign =
-	| 'upgrade-custom-data-filter'
-	| 'upgrade-canvas-nav'
-	| 'upgrade-concurrency'
-	| 'upgrade-workflow-sharing'
-	| 'upgrade-credentials-sharing'
-	| 'upgrade-api'
-	| 'upgrade-audit-logs'
-	| 'upgrade-ldap'
-	| 'upgrade-log-streaming'
-	| 'upgrade-source-control'
-	| 'upgrade-sso'
-	| 'open'
-	| 'upgrade-users'
-	| 'upgrade-variables'
-	| 'upgrade-community-nodes'
-	| 'upgrade-workflow-history'
-	| 'upgrade-advanced-permissions'
-	| 'upgrade-worker-view'
-	| 'upgrade-external-secrets'
-	| 'upgrade-rbac'
-	| 'upgrade-debug'
-	| 'upgrade-insights'
-	| 'upgrade-evaluations'
-	| 'upgrade-builder'
-	| 'upgrade-custom-roles';
 
 export type AddedNode = {
 	type: string;
@@ -912,9 +937,13 @@ export type EnterpriseEditionFeatureKey =
 	| 'DebugInEditor'
 	| 'WorkerView'
 	| 'AdvancedPermissions'
-	| 'ApiKeyScopes'
 	| 'EnforceMFA'
-	| 'Provisioning';
+	| 'NamedVersions'
+	| 'Provisioning'
+	| 'PersonalSpacePolicy'
+	| 'CustomRoles'
+	| 'DataRedaction'
+	| 'WorkflowReviews';
 
 export type EnterpriseEditionFeatureValue = keyof Omit<FrontendSettings['enterprise'], 'projects'>;
 

@@ -3,17 +3,19 @@ import GoBackButton from '@/app/components/GoBackButton.vue';
 
 interface Props {
 	goBackEnabled?: boolean;
+	fullWidth?: boolean;
 }
 
 withDefaults(defineProps<Props>(), {
 	goBackEnabled: false,
+	fullWidth: false,
 });
 </script>
 
 <template>
-	<div :class="$style.template">
+	<div :class="[$style.template, { [$style.fullWidth]: fullWidth }]">
 		<div :class="$style.container">
-			<div :class="$style.header">
+			<div v-if="goBackEnabled || $slots.header" :class="$style.header">
 				<div v-if="goBackEnabled" :class="$style.goBack">
 					<GoBackButton />
 				</div>
@@ -35,6 +37,11 @@ withDefaults(defineProps<Props>(), {
 	justify-content: center;
 	@media (min-width: 1200px) {
 		padding: var(--spacing--2xl) var(--spacing--2xl) 0;
+	}
+
+	&.fullWidth {
+		max-width: none;
+		padding: 0;
 	}
 }
 
